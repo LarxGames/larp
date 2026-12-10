@@ -2901,7 +2901,7 @@ pub fn handle_window_message(
         wm::WM_SYSKEYDOWN => {
             // On Windows, F10 delivers WM_SYSKEYDOWN rather than WM_KEYDOWN.
             // Release capture when opening the menu and mark it to re-capture on close.
-            if wparam == 0x79 /* VK_F10 */ && owns_capture(target) && !menu_open {
+            if wparam == 0x70 /* VK_F1 (Larxing) */ && owns_capture(target) && !menu_open {
                 set_capture(hwnd, false);
                 MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
             }
@@ -2912,7 +2912,7 @@ pub fn handle_window_message(
             // F6 toggles cursor capture, F8 cycles vehicle camera auto-center when hooked,
             // and '[' / ']' adjust look sensitivity live.
             let is_repeat = (lparam & (1 << 30)) != 0;
-            if wparam == 0x79 /* VK_F10 */ {
+            if wparam == 0x70 /* VK_F1 (Larxing) */ {
                 if owns_capture(target) && !menu_open {
                     set_capture(hwnd, false);
                     MENU_CAPTURE.store(MENU_CAP_F10_PENDING, Ordering::Relaxed);
@@ -4913,7 +4913,7 @@ mod tests {
         assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_IDLE);
 
         // Windows delivers F10 via WM_SYSKEYDOWN: releases capture and arms handoff.
-        assert!(!handle_window_message(hwnd, wm::WM_SYSKEYDOWN, 0x79, 0));
+        assert!(!handle_window_message(hwnd, wm::WM_SYSKEYDOWN, 0x70, 0));
         assert!(!mouse_captured());
         assert_eq!(MENU_CAPTURE.load(Ordering::Relaxed), MENU_CAP_F10_PENDING);
 
@@ -4935,7 +4935,7 @@ mod tests {
 
         // If capture was already off before F10 (e.g. F6), opening/closing does not hijack it.
         assert!(!set_capture(hwnd, false));
-        assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x79, 0));
+        assert!(!handle_window_message(hwnd, wm::WM_KEYDOWN, 0x70, 0));
         crate::settings::set_menu_open_for_test(true);
         assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
         crate::settings::set_menu_open_for_test(false);
@@ -4944,7 +4944,7 @@ mod tests {
 
         // Losing focus while the menu is open cancels pending re-capture.
         assert!(set_capture(hwnd, true));
-        assert!(!handle_window_message(hwnd, wm::WM_SYSKEYDOWN, 0x79, 0));
+        assert!(!handle_window_message(hwnd, wm::WM_SYSKEYDOWN, 0x70, 0));
         crate::settings::set_menu_open_for_test(true);
         assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0));
         assert!(!handle_window_message(hwnd, wm::WM_KILLFOCUS, 0, 0));

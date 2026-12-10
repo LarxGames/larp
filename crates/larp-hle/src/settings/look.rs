@@ -979,16 +979,16 @@ pub(super) fn show(s: &State) -> bool {
 
 type Rgb = (u8, u8, u8);
 
-const PLUM_TL: Rgb = (0x5A, 0x2E, 0x63);
-const PLUM_BL: Rgb = (0x45, 0x24, 0x56);
-const PLUM_TR: Rgb = (0x92, 0x4D, 0x8A);
-const PLUM_BR: Rgb = (0x5B, 0x25, 0x65);
+const PLUM_TL: Rgb = (0x4A, 0x0A, 0x12);
+const PLUM_BL: Rgb = (0x2A, 0x06, 0x0C);
+const PLUM_TR: Rgb = (0x8A, 0x14, 0x22);
+const PLUM_BR: Rgb = (0x3A, 0x08, 0x10);
 const WHITE: Rgb = (0xFF, 0xFF, 0xFF);
 const IVORY: Rgb = (0xFB, 0xF3, 0xED);
-const LILAC: Rgb = (0xD5, 0xA2, 0xD4);
-const INK: Rgb = (0x24, 0x00, 0x38);
-const PINK: Rgb = (0xFD, 0x74, 0xAF);
-const DIM: Rgb = (0xB8, 0x9C, 0xC0);
+const LILAC: Rgb = (0xE6, 0x9A, 0xA0);
+const INK: Rgb = (0x30, 0x00, 0x08);
+const PINK: Rgb = (0xFF, 0x2A, 0x3A);
+const DIM: Rgb = (0xC8, 0x98, 0x9C);
 
 const TITLE_FACE: &str = "Bahnschrift SemiBold Condensed";
 const HEAD_FACE: &str = "Bahnschrift SemiBold Condensed";
@@ -1380,7 +1380,7 @@ fn draw_control(
         Control::Switch(on) => {
             // The word, then the switch at the right.
             let (x, wd, ht) = (geo.x(875.0), geo.s(61.0), geo.s(28.0));
-            let track = if on { PINK } else if picked { (0xB9, 0xA6, 0xBE) } else { (0x8F, 0x7B, 0x96) };
+            let track = if on { PINK } else if picked { (0xC8, 0xA4, 0xA8) } else { (0x96, 0x78, 0x7C) };
             c.capsule(x, mid - ht / 2.0, wd, ht, track);
             let r = ht / 2.0 - geo.s(3.0);
             let cx = if on { x + wd - ht / 2.0 } else { x + ht / 2.0 };
@@ -1714,7 +1714,7 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 
     // Reset the tab? Over all of it.
     if v.ask_reset {
-        c.rect(0.0, 0.0, w as f32, h as f32, (0x72, 0x3A, 0x60), 1.0, true);
+        c.rect(0.0, 0.0, w as f32, h as f32, (0x70, 0x10, 0x1A), 1.0, true);
         let big = (HEAD_FACE, geo.px(80.0), 400);
         let mut yy = 448.0;
         for l in c.wrap(&v.words.reset_title, big, geo.s(900.0)) {
