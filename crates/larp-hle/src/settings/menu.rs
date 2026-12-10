@@ -490,7 +490,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             show(s);
         }
     }
-    if pressed & TOGGLE != 0 {
+    // Larxing: when the launch screen ends, the menu opens by itself, once.
+    let auto_open = !s.menu.open && larp_gpu::overlay::splash::take_ready();
+    if pressed & TOGGLE != 0 || auto_open {
         if s.menu.open {
             close(s);
         } else {

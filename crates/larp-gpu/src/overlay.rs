@@ -16,6 +16,7 @@
 
 mod font;
 pub mod perf;
+pub mod splash;
 mod painted;
 pub mod panels;
 

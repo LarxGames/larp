@@ -1757,6 +1757,13 @@ fn progress() {
     }
 }
 
+/// For the launch screen: whether the title is held at its menu, and the
+/// pipelines made and queued in the batch so far.
+pub(crate) fn loading_state() -> (bool, u64, u64) {
+    let made = FINISHED.load(Ordering::Relaxed);
+    (HOLD.load(Ordering::Relaxed), made, made + WAITING.load(Ordering::Relaxed))
+}
+
 /// The progress panel: the count, and a bar under it, the panel widened
 /// for a title longer than the English one ([`crate::overlay::Panel::fit`]).
 fn progress_panel(made: u64, of: u64, loading_cache: bool) -> crate::overlay::Panel {

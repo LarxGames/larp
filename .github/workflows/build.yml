@@ -1,0 +1,15 @@
+name: Larxing Build
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p larp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: larp-exe
+          path: target/release/larp.exe
+          if-no-files-found: error
