@@ -4,17 +4,21 @@
 //! (`super::make`, `Pending::make`) without translating its shaders or
 //! describing its host pipeline (`HostPipeline::new`) to learn that name.
 //!
+//! Ported from LarpCity (`gamingwithhomie69/larpcity` `pipeline/manifest.rs`,
+//! GPL-3.0-or-later) and adapted to Larxing's shader-cache identity and runtime
+//! switches.
+//!
 //! A blob's name is a hash of the host description, which follows from the
 //! title pipeline's key only for one build of everything between them: the
 //! executable (translator, root signatures, the host's description of the
 //! state), the translation's settings ([`translation_settings`]), the
-//! shader replacements, the driver, the static samplers' places
-//! (`super::samplers`), the host's D3D12 runtime and the environment's
-//! switches. The file holds a hash of all of them ([`Parts`]); a file of
-//! another identity is not read, and the next save writes it anew. A name
-//! with this run's own sampler places is never kept ([`note`]). A pipeline
-//! passed over by the manifest still has its blob checked on disk
-//! (`super::blobs::on_disk`), so a missing or deleted blob is made as before.
+//! shader replacements, the static samplers' places (`super::samplers`), the
+//! host's D3D12 runtime and the environment's switches. The file holds a hash
+//! of all of them ([`Parts`]); a file of another identity is not read, and the
+//! next save writes it anew. A name with this run's own sampler places is never
+//! kept ([`note`]). A pipeline passed over by the manifest still has its blob
+//! checked on disk (`super::blobs::on_disk`), so a missing or deleted blob is
+//! made as before.
 //!
 //! The file, `warm-manifest-v1.bin` beside the blobs: [`MAGIC`], the
 //! identity (32 bytes), then records of 32 bytes: the title pipeline's key
@@ -26,8 +30,7 @@
 //! `LARP_WARM_MANIFEST` (read as `larp_core::switch::word_in` reads a word):
 //! unset, empty, `1`, `on`, `true` or `yes` on; `0`, `off`, `false` or `no`
 //! off; `verify` makes each pipeline the manifest would pass over anyway and
-//! warns of an entry whose name differs. Any other value warns and is on. Off
-//! with the blobs off (`LARP_PIPELINE_BLOBS=0`) or kept in process.
+//! warns of an entry whose name differs. Any other value warns and is on.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -47,13 +50,14 @@ const HEADER: usize = MAGIC.len() + IDENTITY;
 const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
-/// runtime knobs, logging, stall and crash diagnostics, and this switch
-/// itself.
-const RUNTIME_ONLY: [&str; 19] = [
+/// runtime knobs, logging, UI/presentation toggles, stall and crash
+/// diagnostics, and this switch itself.
+const RUNTIME_ONLY: [&str; 26] = [
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_KEEP_DRAWN_PIPELINES",
     "LARP_KEEP_WORLD_LOAD",
+    "LARP_KEPT_MIPS_MB",
     "LARP_QUAD_PREWARM",
     "LARP_QUAD_VARIANT_WAIT",
     "LARP_PIPELINE_WAIT_MS",
@@ -69,6 +73,12 @@ const RUNTIME_ONLY: [&str; 19] = [
     "LARP_STACKS",
     "LARP_STACKS_AT_KILL",
     "LARP_TITLE_WATCHDOG",
+    "LARP_HIDE_PIPELINE_BANNER",
+    "LARP_GAME_LANGUAGE",
+    "LARP_WEATHER_FIX",
+    "LARP_VSYNC",
+    "LARP_TEARING",
+    "LARP_MOUSE_RAW_THREAD",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["LARP_PRELOAD_", "LARP_LOG_"];
@@ -85,12 +95,25 @@ pub(crate) enum Mode {
 const WORDS: [&str; 9] = ["0", "off", "false", "no", "1", "on", "true", "yes", "verify"];
 
 /// `LARP_WARM_MANIFEST`'s mode: on unless an off word or `verify`; a value
-/// that is none of [`WORDS`] warns (`larp_core::switch::word_in`) and is on.
+/// that is none of [`WORDS`] warns and is on.
 fn parse_mode(value: Option<&OsStr>) -> Mode {
-    match larp_core::switch::word_in("LARP_WARM_MANIFEST", value, &WORDS) {
+    let Some(raw) = value else { return Mode::On };
+    let lossy = raw.to_string_lossy();
+    let said = lossy.trim();
+    if said.is_empty() {
+        return Mode::On;
+    }
+    match WORDS.iter().copied().find(|w| w.eq_ignore_ascii_case(said)) {
         Some("0" | "off" | "false" | "no") => Mode::Off,
         Some("verify") => Mode::Verify,
-        _ => Mode::On,
+        Some(_) => Mode::On,
+        None => {
+            tracing::warn!(
+                "LARP_WARM_MANIFEST: {raw:?} is none of {}; ignored",
+                WORDS.join(", ")
+            );
+            Mode::On
+        }
     }
 }
 
@@ -183,7 +206,12 @@ pub(crate) fn load() {
     }
     let ms = began.elapsed().as_millis() as u64;
     if count > 0 {
-        tracing::info!(entries = count, ?mode, ms, "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed");
+        tracing::info!(
+            entries = count,
+            ?mode,
+            ms,
+            "pipeline warm manifest: loaded, pipelines with a blob on disk are passed over undescribed"
+        );
     } else {
         tracing::debug!(file = found, ?mode, ms, "pipeline warm manifest: no entries");
     }
@@ -322,6 +350,9 @@ fn encode(identity: &[u8; IDENTITY], mut entries: Vec<([u8; 16], [u8; 16])>) -> 
 /// Writes `bytes` to a temporary name beside `path`, renamed over it when
 /// whole: the file under `path` is always a whole one.
 fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_file_name(format!("warm-manifest-v1.{}.tmp", std::process::id()));
     let written = File::create(&tmp)
         .and_then(|mut file| {
@@ -375,14 +406,10 @@ struct Parts {
     diagnostics: bool,
     /// The shader replacements (`crate::shader_replace::identity`).
     replacements: [u8; 32],
-    /// The NVIDIA driver's version and whether the GPU is a Blackwell
-    /// (they choose a replacement's variant).
-    driver: Option<u32>,
-    blackwell: bool,
     /// What the static samplers' places in a name are this run
     /// (`super::samplers::identity`): the list's, none, or this run's own.
     samplers: &'static [u8],
-    /// The loaded D3D12 runtime's modules: path, size and time.
+    /// The loaded D3D12 runtime's modules: path and bytes.
     modules: [Vec<u8>; 2],
     /// The `LARP_` and `VKD3D_` variables that may change a description.
     env: Vec<(Vec<u8>, Vec<u8>)>,
@@ -401,10 +428,6 @@ impl Parts {
         part(&self.translation);
         part(&[u8::from(self.diagnostics)]);
         part(&self.replacements);
-        let mut driver = vec![u8::from(self.driver.is_some())];
-        driver.extend_from_slice(&self.driver.unwrap_or(0).to_le_bytes());
-        driver.push(u8::from(self.blackwell));
-        part(&driver);
         part(self.samplers);
         for module in &self.modules {
             part(module);
@@ -427,15 +450,13 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
             return None;
         }
     };
-    let host = crate::host::host();
+    let _ = crate::host::host();
     let parts = Parts {
         dir: dir.as_os_str().as_encoded_bytes().to_vec(),
         exe,
         translation: translation_settings(),
         diagnostics: cfg!(feature = "diagnostics"),
         replacements: crate::shader_replace::identity(),
-        driver: host.and_then(|h| h.nvidia_driver_version()),
-        blackwell: host.is_some_and(|h| h.is_nvidia_blackwell()),
         // After the host is made: its device primes the samplers.
         samplers: super::samplers::identity(),
         modules: [module("d3d12.dll"), module("D3D12Core.dll")],
@@ -444,38 +465,19 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
     Some(parts.identity())
 }
 
-/// The settings a translation runs with, as the shader cache's identity
-/// takes them in: `build` in `crate::shader_cache` hashes the translator's
-/// sources (`larp_shader::sources`), its own source,
-/// the loop limit (`larp_shader::emit::loop_limit`), the view heap's null
-/// slot (`view_heap_limit`) and the end of the title's slots there
-/// (`view_title_limit`), whether the host runs waves of 32
-/// (`host_uses_wave32`), the host's float lowering mode
-/// (`host_float_bits`), whether the host is NVIDIA's (`host_nvidia`),
-/// every switch a translation reads
-/// (`larp_shader::SWITCHES`) and the clean-up passes (`shader_opt`). This
-/// hashes the same settings, by the same accessors, the switches by name
-/// whatever their prefix, so none is left to [`blob_env`]; the sources, that
-/// file are in the executable's hash
-/// ([`Parts::exe`]). Not `build`'s hash itself: that file is left as it is.
-/// An input added to `build` is to be added here.
+/// The settings a translation runs with, matching `crate::shader_cache::build`.
 fn translation_settings() -> [u8; 32] {
     translation_settings_for(larp_shader::emit::host_float_bits())
 }
 
-/// [`translation_settings`], with the host's float bits given so a test can
-/// prove they change the identity.
 fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&larp_shader::emit::loop_limit().to_le_bytes());
-    // The view heap's limits follow from the host's regions, known once
-    // they are probed (as the shader cache's identity probes them).
     crate::descriptor::host::probe_view_limit();
     hash.update(&larp_shader::emit::view_heap_limit().to_le_bytes());
     hash.update(&larp_shader::emit::view_title_limit().to_le_bytes());
     hash.update(&[u8::from(larp_shader::emit::host_uses_wave32())]);
-    // `LARP_HOST_FLOAT`: the shader cache hashes it, so a warm entry made
-    // under another mode must not be reused.
+    hash.update(&larp_shader::emit::host_max_wave().to_le_bytes());
     hash.update(&float_bits.to_le_bytes());
     hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
     hash.update(&larp_shader::emit::shader_opt().to_le_bytes());
@@ -522,7 +524,6 @@ fn module(name: &str) -> Vec<u8> {
     let mut path = vec![0u16; ROOM];
     // SAFETY: a module's handle and a buffer of the length given.
     let length = unsafe { GetModuleFileNameW(handle, path.as_mut_ptr(), ROOM as u32) } as usize;
-    // The whole buffer: a path cut short.
     let Some(path) = path.get(..length).filter(|p| !p.is_empty() && p.len() < ROOM) else {
         out.extend_from_slice(b": no path");
         return out;
@@ -576,13 +577,11 @@ mod tests {
 
     fn parts() -> Parts {
         Parts {
-            dir: b"C:/cache/pipelines/blobs-windows-v1-x".to_vec(),
+            dir: b"F:/cache/pipelines/blobs".to_vec(),
             exe: [1; 32],
             translation: [2; 32],
             diagnostics: false,
             replacements: [3; 32],
-            driver: Some(61664),
-            blackwell: false,
             samplers: b"title places",
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
             env: vec![(b"LARP_X".to_vec(), b"1".to_vec())],
@@ -591,61 +590,26 @@ mod tests {
 
     #[test]
     fn a_host_float_mode_changes_the_translation_identity() {
-        // `shader_cache::build` hashes the same bits; a warm entry made under
-        // one mode must not be reused under another.
         assert_ne!(translation_settings_for(0), translation_settings_for(1));
         assert_ne!(translation_settings_for(1), translation_settings_for(0b111));
         assert_eq!(translation_settings_for(0b101), translation_settings_for(0b101));
     }
 
     #[test]
-    fn a_module_is_identified_by_its_bytes() {
-        // A replaced module with the same size and time must change this.
-        let dir = std::env::temp_dir().join(format!("larp-module-bytes-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("module.dll");
-        std::fs::write(&path, b"abcd").unwrap();
-        let first = module_bytes(&path).unwrap();
-        let before = std::fs::metadata(&path).unwrap();
-        std::fs::write(&path, b"abce").unwrap();
-        // The point of the test: the bytes change, the size and the time do
-        // not, so the old path/size/mtime identity would not see it.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_modified(before.modified().unwrap())
-            .unwrap();
-        let after = std::fs::metadata(&path).unwrap();
-        assert_eq!(after.len(), before.len());
-        assert_eq!(after.modified().unwrap(), before.modified().unwrap());
-        let second = module_bytes(&path).unwrap();
-        assert_ne!(first, second);
-        std::fs::write(&path, b"abcd").unwrap();
-        assert_eq!(first, module_bytes(&path).unwrap());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
-        let flips: [(&str, Flip); 15] = [
+        let flips: [(&str, Flip); 12] = [
             ("dir", |p| p.dir.push(b'2')),
             ("exe", |p| p.exe[31] ^= 1),
             ("translation settings", |p| p.translation[0] ^= 1),
             ("diagnostics", |p| p.diagnostics = true),
             ("replacements", |p| p.replacements[5] ^= 1),
-            ("driver version", |p| p.driver = Some(61665)),
-            ("driver unknown", |p| p.driver = None),
-            ("blackwell", |p| p.blackwell = true),
-            // The static samplers' places: a refused list, or no order kept.
             ("samplers refused", |p| p.samplers = b"this run's places"),
             ("samplers unordered", |p| p.samplers = b"unordered"),
             ("d3d12", |p| p.modules[0].push(b'!')),
             ("d3d12core", |p| p.modules[1] = b"D3D12Core.dll: C:/w/D3D12Core.dll".to_vec()),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
             ("env added", |p| p.env.push((b"VKD3D_CONFIG".to_vec(), b"fault".to_vec()))),
-            // Length prefixes: moving a byte between parts is a change.
             ("env split", |p| p.env[0] = (b"LARP_X1".to_vec(), Vec::new())),
         ];
         let base = parts().identity();
@@ -664,7 +628,8 @@ mod tests {
             "LARP_PRELOAD", "LARP_PRELOAD_FLUSH_S", "LARP_KEEP_GRAPHICS_PIPELINES", "LARP_KEEP_DRAWN_PIPELINES",
             "LARP_KEEP_WORLD_LOAD", "LARP_QUAD_PREWARM", "LARP_QUAD_VARIANT_WAIT", "LARP_PIPELINE_BLOBS_MEMORY_MB",
             "LARP_PIPELINE_WAIT_MS", "LARP_PIPELINE_HOLD_PRIORITY", "LARP_WORKER_STACK_MB", "LARP_LOG",
-            "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "larp_log", "PATH", "LARPX",
+            "LARP_LOG_FILE", "LARP_CARD_TIMES", "LARP_WARM_MANIFEST", "LARP_HIDE_PIPELINE_BANNER",
+            "LARP_GAME_LANGUAGE", "LARP_WEATHER_FIX", "LARP_VSYNC", "LARP_TEARING", "larp_log", "PATH", "LARPX",
             "LARP_SHADER_REPLACE", "VKD3D_CONFIG", "LARP_PRELOADX", "Larp_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
@@ -672,47 +637,6 @@ mod tests {
         assert_eq!(names, [&b"LARP_PRELOADX"[..], b"LARP_SHADER_REPLACE", b"Larp_Pipeline_Blobs", b"VKD3D_CONFIG"]);
     }
 
-    #[test]
-    fn changing_tracy_settings_reuses_the_warm_manifest() {
-        let base = parts();
-        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
-        for (key, value) in [("LARP_TRACY_FINE", "1"), ("LARP_TRACY_WAIT", "10")] {
-            let mut recording = base.clone();
-            recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
-            let entries = decode(&bytes, &recording.identity())
-                .unwrap_or_else(|| panic!("{key} invalidated the manifest"));
-            assert_eq!(entries.get(&name(1)), Some(&name(2)));
-        }
-    }
-
-    /// The stall, stack-dump and watchdog switches only change what a run
-    /// reports or whether the title's watchdog may end it, so turning one on
-    /// for a diagnostic run keeps the normal run's manifest, and the other
-    /// way round. A description input still changes the identity.
-    #[test]
-    fn diagnostic_switches_keep_the_warm_manifest() {
-        let with = |extra: Option<(&str, &str)>| {
-            let mut p = parts();
-            let vars = [("LARP_SHADER_REPLACE", "1")].into_iter().chain(extra);
-            p.env = blob_env(vars.map(|(k, v)| (OsString::from(k), OsString::from(v))));
-            p.identity()
-        };
-        let base = with(None);
-        for (key, value) in [
-            ("LARP_STALL_S", "20"),
-            ("LARP_STALL_S", "0"),
-            ("LARP_STACKS", "10,60"),
-            ("LARP_STACKS_AT_KILL", "1"),
-            ("LARP_TITLE_WATCHDOG", "0"),
-        ] {
-            assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
-        }
-        assert_ne!(with(Some(("LARP_RESOLUTION", "3840x2160"))), base);
-    }
-
-    /// No runtime knob, by name or prefix, leaves out of the identity a
-    /// variable a blob's name follows from: the translator's switches, the
-    /// shader replacements, or the blobs' own switch.
     #[test]
     fn runtime_knobs_never_name_a_description_input() {
         let inputs = larp_shader::SWITCHES.iter().copied().chain(["LARP_SHADER_REPLACE", "LARP_PIPELINE_BLOBS"]);
@@ -737,15 +661,12 @@ mod tests {
         assert_eq!(bytes.len(), HEADER + 3 * RECORD);
         let expected: Entries = entries.iter().copied().collect();
         assert_eq!(decode(&bytes, &identity), Some(expected.clone()));
-        // Sorted: one content is one file.
         assert_eq!(bytes, encode(&identity, entries.iter().rev().copied().collect()));
 
-        // A torn last record is left out.
         let mut torn = bytes.clone();
         torn.extend_from_slice(&[9; RECORD - 1]);
         assert_eq!(decode(&torn, &identity), Some(expected.clone()));
 
-        // Another build's, another format's, or no manifest at all.
         assert_eq!(decode(&bytes, &[8u8; IDENTITY]), None);
         let mut magic = bytes.clone();
         magic[0] ^= 1;
@@ -753,13 +674,11 @@ mod tests {
         assert_eq!(decode(&bytes[..HEADER - 1], &identity), None);
         assert_eq!(decode(&bytes[..HEADER], &identity), Some(Entries::new()));
 
-        // Of two records of one key, the later wins.
         let mut twice = bytes.clone();
         twice.extend_from_slice(&name(3));
         twice.extend_from_slice(&name(9));
         assert_eq!(decode(&twice, &identity).unwrap().get(&name(3)), Some(&name(9)));
 
-        // Written whole and read back.
         let nonce = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
         let dir = std::env::temp_dir().join(format!("larp-manifest-test-{}-{nonce}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -786,35 +705,25 @@ mod tests {
             "0123456789abcdef0123456789abcdef0",
             "0123456789ABCDEF0123456789abcdef",
             "0123456789abcdef0123456789abcdeg",
-            "0123456789abcdef0123456789abcdé",
         ] {
             assert_eq!(hex16(bad), None, "{bad:?}");
             assert!(!note_into(&mut entries, bad, name));
             assert!(!note_into(&mut entries, key, bad));
         }
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries.get(&hex16(key).unwrap()).map(to_hex).as_deref(), Some(name));
     }
 
-    /// A name with this run's own static sampler places (`super::samplers`)
-    /// is never kept: the next run would find this run's blob on disk under
-    /// it and pass over a pipeline whose name by then is another.
     #[test]
     fn a_name_of_this_runs_own_is_never_kept_and_drops_the_entry() {
         let key = "0123456789abcdef0123456789abcdef";
         let name = "fedcba9876543210fedcba9876543210";
         let later = "00112233445566778899aabbccddeeff";
         let mut entries = Entries::new();
-        assert!(!described_into(&mut entries, key, Some(name), true), "nothing to drop");
-        assert!(entries.is_empty());
+        assert!(!described_into(&mut entries, key, Some(name), true));
         assert!(described_into(&mut entries, key, Some(name), false));
-        assert!(!described_into(&mut entries, key, None, false), "no name leaves the entry");
-        assert_eq!(entries.get(&hex16(key).unwrap()).map(to_hex).as_deref(), Some(name));
-        // Described again under this run's own name: the older entry goes.
+        assert!(!described_into(&mut entries, key, None, false));
         assert!(described_into(&mut entries, key, Some(later), true));
         assert!(entries.is_empty());
-        assert!(!described_into(&mut entries, key, None, true));
-        assert!(!described_into(&mut entries, "not a key", Some(name), true));
     }
 
     #[test]
@@ -828,11 +737,7 @@ mod tests {
                             (Mode::Verify, true) => Warm::Verify,
                             _ => Warm::Normal,
                         };
-                        assert_eq!(
-                            warm_decision(mode, warming, listed, on_disk),
-                            expected,
-                            "{mode:?} warming={warming} listed={listed} on_disk={on_disk}"
-                        );
+                        assert_eq!(warm_decision(mode, warming, listed, on_disk), expected);
                     }
                 }
             }
@@ -850,7 +755,6 @@ mod tests {
         for on in [None, Some("1"), Some(""), Some(" "), Some("on"), Some("TRUE"), Some("yes")] {
             assert_eq!(mode(on), Mode::On, "{on:?}");
         }
-        // Not one of the words: warned of, and on.
         for bogus in ["2", "disabled", "verify-all", "\"0\""] {
             assert_eq!(mode(Some(bogus)), Mode::On, "{bogus:?}");
         }

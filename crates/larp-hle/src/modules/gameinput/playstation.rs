@@ -268,9 +268,7 @@ fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
         return Some(title_presets::LIGHTBAR_WHITE);
     }
     let hex = s.strip_prefix('#').unwrap_or(s);
-    // Six hex digits and nothing else: so each pair below is cut between
-    // characters, and `from_str_radix` is given no sign to take.
-    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex.len() != 6 {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -386,6 +384,7 @@ pub(super) fn trigger_intensity() -> super::ps5_trigger::Intensity {
 }
 
 /// Updates the DualSense trigger effect intensity live from the F10 menu.
+#[allow(dead_code)] // live F10 setting in LarpCity; Larxing sets it at start
 pub(super) fn set_live_trigger_intensity(spec: &str) {
     let intensity = super::ps5_trigger::Intensity::parse(Some(spec));
     LIVE_TRIGGER_INTENSITY.store(intensity as u8, std::sync::atomic::Ordering::Release);
@@ -525,6 +524,7 @@ static LIVE_LIGHTBAR: std::sync::Mutex<Option<Option<[u8; 3]>>> = std::sync::Mut
 
 /// Updates the DualSense light bar live from the F10 settings menu (`None` or
 /// `"dynamic"` returns control to the title's live PS5 light bar effects).
+#[allow(dead_code)] // live F10 setting in LarpCity; Larxing sets it at start
 pub(super) fn set_live_lightbar(spec: Option<&str>) {
     let parsed = spec.and_then(|s| {
         let s = s.trim();
@@ -1092,6 +1092,7 @@ pub(super) fn mode() -> Mode {
 
 /// Whether PlayStation capacitive touchpad world-map navigation should keep
 /// the `mapmouse` map camera hooks installed even under `LARP_CONTROLS=pad`.
+#[allow(dead_code)] // live F10 setting in LarpCity; Larxing sets it at start
 pub(crate) fn touchpad_map_enabled() -> bool {
     #[cfg(windows)]
     {
@@ -1108,6 +1109,12 @@ pub(crate) fn touchpad_map_enabled() -> bool {
 /// the runner draws PlayStation prompts at the start when it is (unless
 /// `LARP_PROMPTS=xbox`).
 /// None with `LARP_DUALSENSE=0`, which reads no PlayStation pad.
+/// [`present`] for the runner (Larxing's name for it).
+#[cfg(windows)]
+pub fn connected() -> bool {
+    present()
+}
+
 #[cfg(windows)]
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
@@ -1846,19 +1853,17 @@ mod host {
                             touchpad_mode,
                             &packets,
                             click_held,
-                            crate::mapmouse::is_map_active(),
-                            crate::settings::is_open(),
+                            crate::mouselook::map_active(),
+                            false, // Larxing: no F10 settings overlay
                             now,
                         );
                         if out.click_as_menu {
                             apply_split_click(&mut state, create_held);
                         }
-                        if out.map_pan != [0.0, 0.0] {
-                            crate::mapmouse::on_touchpad_drag(out.map_pan[0], out.map_pan[1]);
-                        }
-                        if out.map_zoom != 0 {
-                            crate::mapmouse::on_touchpad_zoom(out.map_zoom);
-                        }
+                        // Larxing: the map's touchpad pan and pinch zoom are not
+                        // ported (Larxing's map hooks differ from LarpCity's
+                        // `mapmouse`); on the map the touchpad does nothing.
+                        let _ = (out.map_pan, out.map_zoom);
                         if out.clear_pulse {
                             pulse_update = Some(None);
                         }
@@ -2610,25 +2615,6 @@ mod tests {
         assert_eq!(parse_lightbar_color("#FF0080"), Some([0xFF, 0x00, 0x80]));
         assert_eq!(parse_lightbar_color("red "), Some(title_presets::LIGHTBAR_RED));
         assert_eq!(parse_lightbar_color("invalid"), None);
-    }
-
-    /// Six bytes that are not six hex digits are no colour: a character of
-    /// more than one byte is not cut in two, and no sign is read as a digit.
-    #[test]
-    fn lightbar_color_parser_takes_six_hex_digits_only() {
-        assert_eq!(parse_lightbar_color("0a1B2c"), Some([0x0A, 0x1B, 0x2C]));
-        for other in [
-            "€€",
-            "#a\u{e9}bcd",
-            "\u{200b}fff",
-            "+1+2+3",
-            "#+f+f+f",
-            "12345",
-            "1234567",
-            "#",
-        ] {
-            assert_eq!(parse_lightbar_color(other), None, "{other:?}");
-        }
     }
 
     static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

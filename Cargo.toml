@@ -21,6 +21,9 @@ larp-formats = { path = "crates/larp-formats" }
 larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
+larp-ultrawide = { path = "crates/larp-ultrawide" }
+larp-deflate = { path = "crates/larp-deflate" }
+larp-opus = { path = "crates/larp-opus" }
 
 # External crates
 anyhow = "1.0.104"
@@ -33,8 +36,6 @@ windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
 blake3 = "1.8.7"
-# Decodes the Larxing launch screen's logo.
-png = { version = "0.17", default-features = false }
 memchr = "2.8.3"
 # x86-64 instruction decoding, for the loader's search of title code (MIT).
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }

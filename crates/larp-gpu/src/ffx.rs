@@ -11,16 +11,6 @@
 //! headed by its type and the next in the chain. The loader picks, for each
 //! effect, the newest version the device has (FSR 4 on the AMD cards that
 //! have it, else FSR 3.1); [`prepare`] says which versions it offers.
-//!
-//! A second runtime of the same API is DittoSR ([`Library::Ditto`]): one
-//! DLL, `amd_fidelityfx_dx12.dll` of its build, from the folder
-//! `LARP_DITTOSR_PATH` names, else `dittosr\` beside `larp.exe`. It answers
-//! the upscaler itself and, with `frame_gen=1` in the `dittosr.ini` beside
-//! it, frame generation with a context of its own (prepare and dispatch
-//! alone, as [`crate::fsrfg`] drives it). Without AMD's DLL beside it (as
-//! `amd_fidelityfx_dx12.orig.dll`) it is DittoSR alone. Its menu and its
-//! keys are left off in that ini (`menu_key=0`: no hook of the swap chain or
-//! the queues; `reload_key=0`, `toggle_key=0`: F9 and F10 are the layer's).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -52,21 +42,6 @@ pub const DISPATCH_FRAMEGENERATION_PREPARE_CAMERAINFO: u64 = 0x0002_000A;
 pub const QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE: u64 = 0x0002_0007;
 pub const DISPATCH_FRAMEGENERATION_PREPARE_V2: u64 = 0x0002_000C;
 pub const CREATE_FRAMEGENERATION_VERSION: u64 = 0x0002_000E;
-/// `FFX_API_DESC_TYPE_OVERRIDE_VERSION`: selects a specific AMD FidelityFX
-/// provider by its `version_id` from [`versions`]. AMD runtime only.
-pub const OVERRIDE_VERSION: u64 = 5;
-
-/// `ffxOverrideVersion` (`ffx_api.h`): optional chained header passed to
-/// `ffxCreateContext` to pin an AMD FidelityFX provider version.
-#[repr(C)]
-pub struct OverrideVersion {
-    pub header: Header,
-    pub version: u64,
-}
-
-const _: () = {
-    assert!(std::mem::size_of::<OverrideVersion>() == 24);
-};
 
 /// `FfxApiResourceState`: the state a resource named in a description is
 /// in, and is left in, around the call that records with it.
@@ -262,32 +237,11 @@ pub struct Api {
     pub dispatch: Dispatch,
 }
 
-/// The FidelityFX runtimes the layer can load: AMD's, and DittoSR's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Library {
-    Amd,
-    Ditto,
-}
-
-impl Library {
-    fn index(self) -> usize {
-        self as usize
-    }
-
-    /// The upscaler's name in lines and the menu.
-    pub fn name(self) -> &'static str {
-        match self {
-            Library::Amd => "FSR",
-            Library::Ditto => "DittoSR",
-        }
-    }
-}
-
-static API: [OnceLock<Api>; 2] = [const { OnceLock::new() }; 2];
+static API: OnceLock<Api> = OnceLock::new();
 
 /// The runtime, once [`prepare`] loaded it.
-pub fn api(library: Library) -> Option<&'static Api> {
-    API[library.index()].get()
+pub fn api() -> Option<&'static Api> {
+    API.get()
 }
 
 /// A [`BackendDx12`] for the host device; `None` before the device is made.
@@ -311,8 +265,8 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
 
 /// The versions the runtime offers on the host device for an effect,
 /// newest first as the runtime lists them: (id, name).
-pub fn versions(library: Library, create_desc_type: u64) -> Vec<(u64, String)> {
-    let (Some(api), Some(host)) = (api(library), crate::host::host()) else { return Vec::new() };
+pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
+    let (Some(api), Some(host)) = (api(), crate::host::host()) else { return Vec::new() };
     let mut count = 0u64;
     let mut q = GetVersions {
         header: Header::new(QUERY_GET_VERSIONS),
@@ -350,8 +304,8 @@ pub fn versions(library: Library, create_desc_type: u64) -> Vec<(u64, String)> {
 }
 
 /// The version a made context runs, as the runtime names it.
-pub fn provider(library: Library, context: &mut Context) -> Option<String> {
-    let api = api(library)?;
+pub fn provider(context: &mut Context) -> Option<String> {
+    let api = api()?;
     let mut q = ProviderVersion { header: Header::new(QUERY_GET_PROVIDER_VERSION), id: 0, name: std::ptr::null() };
     // SAFETY: a context the runtime made; it writes the name's pointer.
     if unsafe { (api.query)(context, &mut q.header) } != OK || q.name.is_null() {
@@ -361,61 +315,28 @@ pub fn provider(library: Library, context: &mut Context) -> Option<String> {
     Some(unsafe { std::ffi::CStr::from_ptr(q.name.cast()) }.to_string_lossy().into_owned())
 }
 
-/// Loads a runtime once the host device is made: AMD's from
-/// `LARP_FSR_PATH`, DittoSR's from `LARP_DITTOSR_PATH` (else `dittosr\`
-/// beside `larp.exe`). Ok: the line to print, with the versions offered on
-/// this device; Err: why it is not there. Calling again returns the first
-/// answer.
-pub fn prepare(library: Library) -> Result<String, String> {
-    static ANSWER: [OnceLock<Result<String, String>>; 2] = [const { OnceLock::new() }; 2];
-    ANSWER[library.index()].get_or_init(|| load(library)).clone()
+/// Loads the runtime from `LARP_FSR_PATH` once the host device is made.
+/// Ok: the line to print, with the versions offered on this device; Err:
+/// why FSR is not there. Calling again returns the first answer.
+pub fn prepare() -> Result<String, String> {
+    static ANSWER: OnceLock<Result<String, String>> = OnceLock::new();
+    ANSWER.get_or_init(load).clone()
 }
 
-/// Resolves `<exe_dir>\<dir_name>` as a fallback folder beside `larp.exe`.
-fn beside_exe(dir_name: &str) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("the executable's folder is not known ({e})"))?;
-    let beside = exe.parent().map(|d| d.join(dir_name)).ok_or("the executable has no folder")?;
-    Ok(beside.display().to_string())
-}
-
-/// The DLL to load for `library`, or why there is none to look for.
-fn library_path(library: Library) -> Result<String, String> {
-    let named = |var: &str| std::env::var(var).ok().filter(|p| !p.trim().is_empty());
-    match library {
-        Library::Amd => {
-            let folder = match named("LARP_FSR_PATH") {
-                Some(folder) => folder,
-                None => beside_exe("fsr")?,
-            };
-            let dll = format!(r"{}\amd_fidelityfx_loader_dx12.dll", folder.trim_end_matches(['\\', '/']));
-            if named("LARP_FSR_PATH").is_none() && !std::path::Path::new(&dll).is_file() {
-                return Err("LARP_FSR_PATH unset (and no fsr\\ folder beside the executable)".to_owned());
-            }
-            Ok(dll)
-        }
-        Library::Ditto => {
-            let folder = match named("LARP_DITTOSR_PATH") {
-                Some(folder) => folder,
-                None => beside_exe("dittosr")?,
-            };
-            Ok(format!(r"{}\amd_fidelityfx_dx12.dll", folder.trim_end_matches(['\\', '/'])))
-        }
-    }
-}
-
-fn load(library: Library) -> Result<String, String> {
+fn load() -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     crate::host::host().ok_or("no host D3D12 device")?;
-    let path = library_path(library)?;
-    if !std::path::Path::new(&path).is_file() {
-        return Err(format!("no {path}"));
-    }
+    let folder = std::env::var("LARP_FSR_PATH")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .ok_or("LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)")?;
+    let path = format!(r"{}\amd_fidelityfx_loader_dx12.dll", folder.trim_end_matches(['\\', '/']));
     let w = wide(&path);
     // SAFETY: a terminated path. The altered search finds the effect
     // libraries the loader loads from its own folder.
     let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
     if module.is_null() {
-        return Err(format!("{path} could not be loaded"));
+        return Err(format!("no FidelityFX loader at {path}"));
     }
     let module = module as usize;
     let (create, destroy, configure, query, dispatch) = (
@@ -435,19 +356,12 @@ fn load(library: Library) -> Result<String, String> {
             dispatch: std::mem::transmute::<usize, Dispatch>(dispatch),
         }
     };
-    let _ = API[library.index()].set(api);
+    let _ = API.set(api);
     let names = |kind| {
-        let v: Vec<String> = versions(library, kind).into_iter().map(|(_, name)| name).collect();
+        let v: Vec<String> = versions(kind).into_iter().map(|(_, name)| name).collect();
         if v.is_empty() { "none".to_owned() } else { v.join(", ") }
     };
     let upscaler = names(CREATE_UPSCALE);
-    match library {
-        Library::Amd => {
-            let framegeneration = names(CREATE_FRAMEGENERATION);
-            Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
-        }
-        // (DittoSR lists no frame generation versions: its own context is
-        // made where its ini has `frame_gen=1`.)
-        Library::Ditto => Ok(format!("DittoSR {path}; upscaler versions {upscaler}")),
-    }
+    let framegeneration = names(CREATE_FRAMEGENERATION);
+    Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
 }

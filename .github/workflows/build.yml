@@ -1,15 +1,41 @@
-name: Larxing Build
-on: workflow_dispatch
+name: Build Larxing (Windows)
+
+# Manual build: GitHub -> Actions -> "Build Larxing (Windows)" -> Run workflow.
+# The finished larxing-win64.zip appears under "Artifacts" on the run page.
+
+on:
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p larp
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install Rust toolchain (from rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup show
+          rustc --version
+          cargo --version
+
+      - name: Build release package
+        shell: pwsh
+        run: .\scripts\build-release.ps1
+
       - uses: actions/upload-artifact@v4
         with:
-          name: larp-exe
-          path: target/release/larp.exe
+          name: larxing-win64
+          path: |
+            dist/larxing-win64.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
